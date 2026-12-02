@@ -1614,7 +1614,7 @@ git commit -m "test(p4): extend smoke_com.py with Phase 4 chart+screenshot secti
 ## Task 10: Update docs and CLAUDE.md
 
 **Files:**
-- Modify: `D:/ThepExcelMCP/CLAUDE.md`
+- Modify: `D:/ThepExcelMCP/AGENTS.md`
 - Modify: `D:/ThepExcelMCP/docs/ROADMAP.md`
 
 - [ ] **Step 10.1: Update CLAUDE.md tool registry**

@@ -25,7 +25,7 @@ It does NOT re-list every COM enum or gotcha; those are a catalog, canonical in 
 | If you need… | Use instead |
 |---|---|
 | To USE the 26 tools (triage / build / consumer-side "verify visually after building") | `excel-god` skill — bundled `D:/ThepExcelMCP/skills/excel-god/SKILL.md`; private twin `D:/claude-master/skills/excel-god/` (the two have **diverged** — see §8) |
-| The COM-fact catalog (enum values, Resize quirk, per-tool gotchas, deadlock root cause) | `D:/ThepExcelMCP/CLAUDE.md § Session Knowledge` (13 entries) + `docs/ROADMAP.md § Known pywin32 COM gotchas` / `§ Known limitations` — canonical, not restated here |
+| The COM-fact catalog (enum values, Resize quirk, per-tool gotchas, deadlock root cause) | `D:/ThepExcelMCP/AGENTS.md § Session Knowledge` (13 entries) + `docs/ROADMAP.md § Known pywin32 COM gotchas` / `§ Known limitations` — canonical, not restated here |
 | Why "tools vanished from Claude" post-July-2026 | Not a COM/effect bug → MCP protocol skew; `docs/mcp-rc-2026-07-28-migration.md` + Session Knowledge 2026-06-24 |
 | The Data Model deadlock as a runtime symptom | `docs/ROADMAP.md § Known limitations` (headless-stdio `WorkbookConnection.Refresh()` bricks the STA worker) — this skill only tells you how to keep it out of your tests (§5) |
 | `excel_range write_py` one-off-read fleet rule | Auto-loaded canon `D:/claude-master/rules/windows-env.md § Tool tips` — not restated |
