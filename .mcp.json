@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "thepexcel-excel": {
+      "type": "stdio",
+      "command": "uv",
+      "args": ["run", "--directory", "D:/ThepExcelMCP", "thepexcel-mcp"],
+      "env": {}
+    }
+  }
+}
