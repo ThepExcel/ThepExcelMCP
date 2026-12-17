@@ -12,8 +12,8 @@ engine cannot finish (a crash, an endless loop) is halved until the expression t
 stands alone.
 
 Outside sources are refused before anything runs: a text that names a function reading a file, a
-site, a database or a service gets a ``Refused`` error, and those functions are also missing from
-the scope the texts run in. So no credential, privacy or permission dialog has a reason to appear.
+site, a database or a service gets a ``Refused`` error, and in the scope the texts run in those
+functions are stand-ins that only raise an error. So no credential, privacy or permission dialog has a reason to appear.
 """
 
 from __future__ import annotations
@@ -39,13 +39,13 @@ _CELL_CHARS = 30000  # an Excel cell holds 32,767 characters; longer answers spa
 _EXTERNAL_FAMILIES = (
     "Access|ActiveDirectory|AdobeAnalytics|AdoDotNet|AnalysisServices|AzureDataExplorer|AzureStorage|Cdm|CommonDataService|"
     "Databricks|DataLake|Dataverse|DB2|DeltaLake|Dremio|Embedded|Essbase|Exchange|Fabric|Facebook|File|Folder|"
-    "GoogleAnalytics|GoogleBigQuery|Graph|Hadoop|HdInsight|Hdfs|Hive|Html|Impala|Informix|Kusto|Lakehouse|MicrosoftGraph\\w*|MQ|"
+    "GoogleAnalytics|GoogleBigQuery|Hadoop|HdInsight|Hdfs|Hive|Html|Impala|Informix|Kusto|Lakehouse|MicrosoftGraph\\w*|MQ|"
     "MySQL|OData|Odbc|Office|OleDb|OneLake|Oracle|Parquet|Pdf|PostgreSQL|Power[A-Z]\\w*|Python|R|RData|Resource|Salesforce|SapBusiness\\w*|"
     "SapHana|SharePoint|Snowflake|Soda|Spark|Sql|SqlExpression|Sybase|Teradata|Warehouse|Web|WebAction"
 )
 _EXTERNAL = re.compile(
     rf"(?<![\w.])(?:(?:{_EXTERNAL_FAMILIES})\.[A-Za-z]\w*(?:\.[A-Za-z]\w*)*"
-    r"|Excel\.(?:CurrentWorkbook|RichDocument|ShapeTable)|Geography\.FromService)(?![\w.])"
+    r"|Excel\.(?:CurrentWorkbook|RichDocument)|Geography\.FromService)(?![\w.])"
 )
 #: Same families, but these work only on values the expression already holds.
 _PURE = frozenset({
@@ -128,8 +128,12 @@ _SERIALIZER = r'''
 _QUERY = r'''let
     Limit = {limit},
 {serializer}
+    Refuse = Function.From(type function (optional a as any, optional b as any, optional c as any, optional d as any,
+            optional e as any, optional f as any) as any,
+        (args) => error Error.Record("Refused", "This function reads a source outside the expression.")),
     Blocked = {blocked},
-    Base = Record.RemoveFields(#shared, Blocked, MissingField.Ignore),
+    Library = Record.RemoveFields(#shared, {own}, MissingField.Ignore),
+    Base = Record.TransformFields(Library, List.Transform(Blocked, (n) => {{n, (f) => Refuse}}), MissingField.Ignore),
     Env = Record.AddField(Base, "Shared.Environment", Base),
     Work = {work},
     One = (w as list) as list =>
@@ -169,9 +173,11 @@ def _outside_strings(expression: str) -> str:
 
 
 def external_functions(expression: str) -> list[str]:
-    """Names of library functions in *expression* that read an outside source, strings included
-    (an inner ``Expression.Evaluate`` takes its code as a string), comments left out."""
-    code = re.sub(r'("(?:[^"]|"")*")|//[^\n]*|/\*.*?\*/', lambda m: m.group(1) or " ", expression, flags=re.S)
+    """Names of library functions in *expression* that read an outside source, comments left out.
+    A name inside a text is only a word, unless an ``Expression.Evaluate`` may run that text."""
+    texts = "Expression.Evaluate" in expression
+    code = re.sub(r'("(?:[^"]|"")*")|//[^\n]*|/\*.*?\*/',
+                  lambda m: (m.group(1) if texts else '""') if m.group(1) else " ", expression, flags=re.S)
     return sorted({m.group(0) for m in _EXTERNAL.finditer(code)} - _PURE)
 
 
@@ -277,27 +283,29 @@ class PrivateEngine(PrivateExcel):
 
     # evaluating
 
-    def evaluate_typed(self, expressions: Iterable[str], max_items: int = 100) -> list[dict]:
-        """One typed value per expression, in order. ``t`` names the kind; see ``_SERIALIZER``."""
+    def evaluate_typed(self, expressions: Iterable[str], max_items: int = 100,
+                       allow: frozenset[str] = frozenset()) -> list[dict]:
+        """One typed value per expression, in order. ``t`` names the kind; see ``_SERIALIZER``.
+        *allow* names outside functions the caller has read and knows to be harmless as used here."""
         texts = [normalize(e) for e in expressions]
         answers: list[dict | None] = []
         for text in texts:
             # A connector this Excel does not have cannot reach anything: the engine's own
             # "doesn't exist" is the honest answer.
-            outside = [n for n in external_functions(text) if n in self.library]
+            outside = [n for n in external_functions(text) if n in self.library and n not in allow]
             answers.append(_refusal(outside) if outside else None)
         todo = [i for i, a in enumerate(answers) if a is None]
         for start in range(0, len(todo), BATCH_SIZE):
             chunk = todo[start:start + BATCH_SIZE]
-            for i, answer in self._batch({i: texts[i] for i in chunk}, max_items).items():
+            for i, answer in self._batch({i: texts[i] for i in chunk}, max_items, allow).items():
                 answers[i] = answer
         return [a or {"t": "error", "reason": "Engine", "v": "no answer came back", "detail": {"t": "null"}}
                 for a in answers]
 
-    def _batch(self, work: dict[int, str], limit: int) -> dict[int, dict]:
+    def _batch(self, work: dict[int, str], limit: int, allow: frozenset[str] = frozenset()) -> dict[int, dict]:
         listing = "{" + ",\n".join(f'{{"{i}", {m_text(_outside_strings(t))}}}' for i, t in work.items()) + "}"
-        blocked = "{" + ", ".join(m_text(n) for n in sorted(self._blocked())) + "}"
-        formula = _QUERY.format(limit=limit, serializer=_SERIALIZER, blocked=blocked, work=listing, cell=_CELL_CHARS)
+        blocked = "{" + ", ".join(m_text(n) for n in sorted(self._blocked() - allow)) + "}"
+        formula = _QUERY.format(limit=limit, serializer=_SERIALIZER, blocked=blocked, work=listing, own="{" + m_text(QUERY_NAME) + "}", cell=_CELL_CHARS)
         try:
             rows = self._refresh(formula)
         except Exception as exc:
@@ -308,14 +316,14 @@ class PrivateEngine(PrivateExcel):
                 return {next(iter(work)): {"t": "error", "reason": reason, "v": _com_message(exc), "detail": {"t": "null"}}}
             items = list(work.items())
             half = len(items) // 2
-            return self._batch(dict(items[:half]), limit) | self._batch(dict(items[half:]), limit)
+            return self._batch(dict(items[:half]), limit, allow) | self._batch(dict(items[half:]), limit, allow)
         parts: dict[int, dict[int, str]] = defaultdict(dict)
         for key, part, body in rows:
             parts[int(key)][int(part)] = str(body)[1:]
         return {k: json.loads("".join(p[i] for i in sorted(p))) for k, p in parts.items()}
 
     def _blocked(self) -> set[str]:
-        return {QUERY_NAME} | {n for n in self.library if external_functions(n)}
+        return {n for n in self.library if external_functions(n)}
 
     def evaluate(self, expressions: Iterable[str], max_items: int = 100) -> list[dict]:
         """One result per expression, in order, as ``describe`` shapes it."""

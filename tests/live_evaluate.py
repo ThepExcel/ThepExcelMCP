@@ -51,6 +51,8 @@ CASES = [
     ('text.upper("a")', ("error", "Expression.Error", "text.upper")),
     ('Table.SelectColumns(#table({"A"}, {{1}}), "B")', ("error", "Expression.Error", "'B'")),
     ('Sql.Database("server", "db")', ("error", "Refused", "Sql.Database")),
+    ('Record.HasFields(#shared, {"Web.Contents", "List.Sum"})', "true"),
+    ('Record.Field(#shared, "Web." & "Contents")("https://example.com")', ("error", "Refused", "outside")),
     ("Excel.CurrentWorkbook()", ("error", "Refused", "Excel.CurrentWorkbook")),
 ]
 

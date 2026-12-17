@@ -43,7 +43,7 @@ class TestOutsideSources:
         assert pe.external_functions(m)
 
     @pytest.mark.parametrize("m", [
-        "List.Sum({1})", "// Web.Contents\n1", "/* Sql.Database */ 1", 'Html.Table("<p>", {})', "Table.Profile(t)", "Cube.Dimensions(1)",
+        "List.Sum({1})", "// Web.Contents\n1", "/* Sql.Database */ 1", 'Html.Table("<p>", {})', "Table.Profile(t)", "Cube.Dimensions(1)", '{"Web.Contents"}', "Excel.ShapeTable(t)",
         "Excel.Workbook(b)", "My.Web.Contents", "[Web = 1][Web]",
     ])
     def test_not_named(self, m):
