@@ -218,7 +218,11 @@ def _restore(snapshot_id: str) -> dict:
             f"('{path}'). It may have been deleted externally."
         )
 
-    app = _session.get_app()
+    # Beside its source: a snapshot of private work must not pop up in the user's window
+    try:
+        app = _session.get_workbook(meta["workbook"]).Application
+    except ToolError:
+        app = _session.get_app()  # the source has been closed
     try:
         with excel_guard(app):
             opened = app.Workbooks.Open(os.path.normpath(path))

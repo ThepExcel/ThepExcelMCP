@@ -10,18 +10,22 @@ from ..session import ExcelSession, excel_guard
 
 _session = ExcelSession()
 
+PRIVATE_OPEN_SECONDS = 60.0
+
 
 def workbook_action(
     action: str,
     workbook: str | None = None,
     path: str | None = None,
+    instance: str | int | None = None,
 ) -> dict:
     """Dispatch a workbook action.
 
     Actions
     -------
     list
-        Return names + active-flag for every open workbook.
+        Return names + active-flag for every open workbook. With several Excels open,
+        or a private one, each entry also says which ``instance`` holds it.
     info
         Return sheet / table / query / defined-name counts for a workbook.
     open
@@ -38,6 +42,10 @@ def workbook_action(
         SaveAs the active/named workbook to a new ``path``. File format is
         inferred from the extension (.xlsx=51, .xlsm=52, .xlsb=50, .xls=56,
         .csv=6). DisplayAlerts is suppressed to avoid overwrite prompts.
+
+    ``instance`` (open / create): an instance number from ``list``, or "private" for a hidden
+    Excel of our own. It ends when its last workbook is closed, with
+    close + instance="private", or when the server stops.
     """
     # Validate args outside run_com (pure Python, no COM needed)
     if action == "open" and not path:
@@ -48,27 +56,36 @@ def workbook_action(
         raise ToolError(
             f"Unknown action '{action}'. Valid: list, info, open, save, close, create, save_as."
         )
-    return _session.run_com(_dispatch, action, workbook, path)
+    if instance is not None and action not in ("open", "create") and not (
+            action == "close" and str(instance).lower() == "private" and not workbook):
+        raise ToolError("'instance' goes with open and create, or close with instance=\"private\" "
+                        "and no workbook. Elsewhere name the workbook: \"Book1@<instance>\".")
+    return _session.run_com(_dispatch, action, workbook, path, instance)
 
 
-def _dispatch(action: str, workbook: str | None, path: str | None) -> dict:
+def _dispatch(action: str, workbook: str | None, path: str | None, instance: str | int | None = None) -> dict:
     """Executed on the COM worker thread."""
     if action == "list":
         return _list()
     if action == "info":
         return _info(workbook)
     if action == "open":
-        return _open(path)
+        return _open(path, instance)
     if action == "save":
         return _save(workbook)
     if action == "create":
-        return _create(path)
+        return _create(path, instance)
     if action == "save_as":
         return _save_as(workbook, path)
+    if instance is not None:  # close the private Excel and all in it
+        return {"closed": "private instance", "was_open": _session.close_private()}
     return _close(workbook)  # action == "close"
 
 
 def _list() -> dict:
+    found = list(_session.instances())
+    if len(found) > 1 or any(own for _, _, own in found):
+        return _list_instances(found)
     app = _session.get_app()
     active_name = app.ActiveWorkbook.Name if app.ActiveWorkbook else None
     workbooks = []
@@ -76,6 +93,18 @@ def _list() -> dict:
         wb = app.Workbooks(i + 1)  # bind once — avoid a second indexed COM call per item
         workbooks.append({"name": wb.Name, "active": wb.Name == active_name})
     return {"workbooks": workbooks, "count": len(workbooks)}
+
+
+def _list_instances(found: list) -> dict:
+    workbooks = []
+    for number, app, own in found:
+        active = app.ActiveWorkbook
+        active_name = active.Name if active else None
+        for i in range(app.Workbooks.Count):
+            name = app.Workbooks(i + 1).Name
+            workbooks.append({"name": name, "active": name == active_name, "instance": number}
+                             | ({"private": True} if own else {}))
+    return {"workbooks": workbooks, "count": len(workbooks), "instances": len(found)}
 
 
 def _info(workbook: str | None) -> dict:
@@ -104,13 +133,36 @@ def _info(workbook: str | None) -> dict:
     }
 
 
-def _open(path: str) -> dict:
-    app = _session.get_app()
+def _open(path: str, instance: str | int | None = None) -> dict:
+    app = _session.app_for(instance)
+    private = instance is not None and str(instance).lower() == "private"
     try:
-        wb = app.Workbooks.Open(_winpath(path))
-        return {"opened": wb.Name, "path": wb.FullName}
+        if private:
+            # Nobody can answer a prompt in there. Excel asks for a missing password even with
+            # alerts off, so an encrypted file never reaches it, and any other prompt ends the
+            # private instance instead of hanging this server.
+            if _is_encrypted(path):
+                raise ToolError(f"'{path}' is password-protected. Open it in the visible Excel and type the password there.")
+            with _session.private_deadline(PRIVATE_OPEN_SECONDS):
+                wb = app.Workbooks.Open(_winpath(path), UpdateLinks=0, IgnoreReadOnlyRecommended=True)
+        else:
+            wb = app.Workbooks.Open(_winpath(path))
+        return {"opened": wb.Name, "path": wb.FullName} | ({"private": True} if private else {})
+    except ToolError:
+        raise
     except Exception as e:
         raise _session.wrap(e, f"Cannot open '{path}'")
+
+
+def _is_encrypted(path: str) -> bool:
+    """An .xlsx family file is a zip; encrypted with a password it becomes an OLE container."""
+    if os.path.splitext(path)[1].lower() not in (".xlsx", ".xlsm", ".xlsb", ".xltx", ".xltm", ".xlam"):
+        return False
+    try:
+        with open(path, "rb") as file:
+            return file.read(8) == bytes.fromhex("D0CF11E0A1B11AE1")
+    except OSError:
+        return False  # let Excel say what is wrong with it
 
 
 def _save(workbook: str | None) -> dict:
@@ -126,9 +178,14 @@ def _save(workbook: str | None) -> dict:
 def _close(workbook: str | None) -> dict:
     wb = _session.get_workbook(workbook)
     name = wb.Name
+    app = wb.Application
+    private = _session.is_private(app)
     try:
-        with excel_guard(wb.Application):
+        with excel_guard(app):
             wb.Close(SaveChanges=False)
+        if private is True:
+            del wb, app
+            return {"closed": name, "private_instance_ended": _session.close_private(only_if_empty=True)}
         return {"closed": name}
     except Exception as e:
         raise _session.wrap(e, "Close failed")
@@ -186,11 +243,11 @@ def _save_target(path: str) -> str:
     return target
 
 
-def _create(path: str | None) -> dict:
+def _create(path: str | None, instance: str | int | None = None) -> dict:
     """Create a new blank workbook. If path is given, SaveAs immediately."""
     fmt = _infer_file_format(path) if path else None
     target = _save_target(path) if path else None
-    app = _session.get_app()
+    app = _session.app_for(instance)
     wb = None
     try:
         with excel_guard(app):

@@ -505,8 +505,8 @@ def _cube_write_value(
     is present (e.g. #NAME? means the measure or Data Model doesn't exist).
     """
     formula = _build_cubevalue(measure, members, connection)
-    app = _session.get_app()
     ws = _session.get_sheet(sheet, workbook)
+    app = ws.Application  # the instance that holds this sheet
     cell = ws.Range(target_cell)
     cell.Formula = formula
     _cube_resolve_async(app)
@@ -536,8 +536,8 @@ def _cube_write_member(
 ) -> dict:
     """Write =CUBEMEMBER() to target_cell and verify async resolution."""
     formula = _build_cubemember(member_expression, caption, connection)
-    app = _session.get_app()
     ws = _session.get_sheet(sheet, workbook)
+    app = ws.Application  # the instance that holds this sheet
     cell = ws.Range(target_cell)
     cell.Formula = formula
     _cube_resolve_async(app)

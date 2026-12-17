@@ -167,10 +167,9 @@ def vba_action(
 
 def _get_vbproject(workbook: str | None):
     """Return the VBProject COM object for the given workbook."""
-    app = _session.get_app()
     wb = _session.get_workbook(workbook)
     try:
-        vbe = app.VBE
+        vbe = wb.Application.VBE
         # VBProjects is keyed by project name, not workbook name directly
         for i in range(1, vbe.VBProjects.Count + 1):
             proj = vbe.VBProjects.Item(i)
@@ -277,11 +276,13 @@ def _delete_module(workbook: str | None, module_name: str) -> dict:
 
 
 def _run(workbook: str | None, proc_name: str, args: list) -> dict:
-    app = _session.get_app()
     # Ensure the correct workbook is active context (Application.Run scopes to active wb)
     if workbook:
         wb = _session.get_workbook(workbook)
         wb.Activate()
+        app = wb.Application
+    else:
+        app = _session.get_app()
     try:
         if args:
             result = app.Run(proc_name, *args)

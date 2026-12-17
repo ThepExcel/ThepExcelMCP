@@ -18,8 +18,13 @@ Client ─stdio─ FastMCP (`src/thepexcel_mcp/server.py`, 26 tool registrations
 `ExcelSession` (`src/thepexcel_mcp/session.py`) → `Excel.Application` COM → running Excel
 Desktop. All COM calls run on one dedicated STA worker thread; handlers submit via
 `_session.run_com(fn)` (blocks, 120s default, `THEPEXCEL_MCP_COM_TIMEOUT`). Helpers:
-`excel_guard(app)` (DisplayAlerts=False around risky ops), `wait_calculation(app)`,
-ROT fallback in `get_workbook()` for multiple Excel instances.
+`excel_guard(app)` (DisplayAlerts=False around risky ops), `wait_calculation(app)`.
+
+**Which Excel:** `get_workbook(name)` searches every running instance (through their windows) and
+returns the workbook from the one that holds it; with no name and several visible Excels it refuses.
+So in a domain module take the app from the workbook (`wb.Application`, `ws.Application`), never from
+a separate `get_app()`. `app_for(instance)` serves open / create; `instance="private"` is our own
+hidden Excel (`private_excel.py`). A message filter on the worker retries calls Excel refuses while busy.
 
 ## Tools → files → actions
 
@@ -79,6 +84,7 @@ uv run pytest -q                                                 # unit tests (n
 uv run ruff check src scripts --select E9,F                     # static checks
 THEPEXCEL_MCP_AUTOLAUNCH=1 uv run python tests/smoke_com.py     # full live COM smoke
 THEPEXCEL_MCP_AUTOLAUNCH=1 uv run python tests/smoke_com.py --sections 1,2,3,4  # partial (sections 1-28)
+uv run python tests/live_instances.py                           # live proof: several Excels, private instance (hidden)
 uv run python tests/live_evaluate.py                            # live proof of `evaluate` (own hidden Excel; --beside-visible shows windows)
 THEPEXCEL_MCP_AUTOLAUNCH=1 uv run python tests/bench_com.py     # live perf bench (stderr; not pytest-collected)
 uv run --isolated --with mcp==2.0.0 python tests/protocol_smoke_v2.py  # real stdio handshake
@@ -120,8 +126,8 @@ claude mcp add thepexcel-excel --scope user -- uv run --directory D:/ThepExcelMC
   pytest + `tests/smoke_com.py` validate code without a restart.
 - **Verify EFFECT, not the success report** — read back the actual cell/format/file
   after every mutating call; several COM APIs return success while doing nothing.
-- `get_app()` attaches to the FIRST ROT Excel instance — when testing, create and
-  target an explicit test workbook; never assume the active workbook is disposable.
+- Never assume the active workbook is disposable: when testing, create and target an explicit test
+  workbook. `GetActiveObject` returns whichever Excel registered first, hidden ones included.
 - Excel tools silently vanish from the client's tool list → suspect MCP protocol
   version skew, NOT Excel: `docs/mcp-rc-2026-07-28-migration.md`.
 - Full per-API gotcha library (data model, PQ parameters, per-tool landmines, perf

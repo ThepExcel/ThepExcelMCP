@@ -290,6 +290,7 @@ class TestRestore:
         app.Workbooks.Count = 1
         app.Workbooks.side_effect = lambda i: opened
         ms.get_app.return_value = app
+        ms.get_workbook.return_value.Application = app
 
         with patch("thepexcel_mcp.domains.snapshot.os.path.exists", return_value=True):
             result = _call("restore", ms, snapshot_id="snap_1_Sales")
@@ -315,6 +316,7 @@ class TestRestore:
         app.Workbooks.Count = 1
         app.Workbooks.side_effect = lambda i: opened
         ms.get_app.return_value = app
+        ms.get_workbook.return_value.Application = app
 
         with patch("thepexcel_mcp.domains.snapshot.os.path.exists", return_value=True):
             _call("restore", ms, snapshot_id="snap_1_Sales")
@@ -351,6 +353,7 @@ class TestRestore:
         app.Workbooks.Count = 1
         app.Workbooks.side_effect = lambda i: other  # opened name NOT present
         ms.get_app.return_value = app
+        ms.get_workbook.return_value.Application = app
 
         with patch("thepexcel_mcp.domains.snapshot.os.path.exists", return_value=True):
             with pytest.raises(ToolError, match="not present"):

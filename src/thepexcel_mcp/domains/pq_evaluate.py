@@ -14,12 +14,6 @@ stands alone.
 Outside sources are refused before anything runs: a text that names a function reading a file, a
 site, a database or a service gets a ``Refused`` error, and those functions are also missing from
 the scope the texts run in. So no credential, privacy or permission dialog has a reason to appear.
-
-Lifetime of the private Excel
------------------------------
-Its process is put in a Windows job that ends with this one, so a crash here leaves nothing
-behind. ``IgnoreRemoteRequests`` keeps a file double-clicked in Explorer from opening inside the
-hidden instance, and is put back before quitting because Excel saves it as a user setting.
 """
 
 from __future__ import annotations
@@ -27,27 +21,19 @@ from __future__ import annotations
 import json
 import re
 import threading
-import time
 from collections import defaultdict
-from typing import Any, Callable, Iterable
+from typing import Any, Iterable
 
 import pythoncom
-import win32api
-import win32com.client
-import win32con
-import win32event
-import win32job
-import win32process
 from fastmcp.exceptions import ToolError
+
+from ..private_excel import PrivateExcel
 
 QUERY_NAME = "ThepExcelEvaluate"
 BATCH_SIZE = 50
 MAX_EXPRESSIONS = 1000
 REFRESH_TIMEOUT = 60.0  # seconds one batch may take before its Excel is ended and the batch halved
 _CELL_CHARS = 30000  # an Excel cell holds 32,767 characters; longer answers span rows
-
-# RPC_E_CALL_REJECTED, RPC_E_SERVERCALL_RETRYLATER: Excel is loading or between two steps
-_BUSY = (-2147418111, -2147417846)
 
 #: Library functions that read something outside the workbook, by the part before the first dot.
 _EXTERNAL_FAMILIES = (
@@ -196,13 +182,7 @@ def _refusal(names: list[str]) -> dict:
 
 # ── The private Excel ─────────────────────────────────────────────────────────
 
-def _job_limits(job, flags: int) -> dict:
-    info = win32job.QueryInformationJobObject(job, win32job.JobObjectExtendedLimitInformation)
-    info["BasicLimitInformation"]["LimitFlags"] = flags
-    return info
-
-
-class PrivateEngine:
+class PrivateEngine(PrivateExcel):
     """A hidden Excel of its own, used from the thread that created it.
 
     ::
@@ -212,13 +192,11 @@ class PrivateEngine:
     """
 
     def __init__(self, refresh_timeout: float = REFRESH_TIMEOUT) -> None:
+        super().__init__()
         self.refresh_timeout = refresh_timeout
         self.library: frozenset[str] = frozenset()
         self.culture = ""
-        self._app = self._book = self._query = self._table = None
-        self._pid = 0
-        self._job = None
-        self._ignored_before = False
+        self._book = self._query = self._table = None
 
     def __enter__(self) -> "PrivateEngine":
         pythoncom.CoInitialize()
@@ -234,116 +212,22 @@ class PrivateEngine:
         self.close()
         pythoncom.CoUninitialize()
 
-    # lifetime
-
     def _start(self) -> None:
-        # DispatchEx always starts a new process; it never attaches to a running Excel.
-        app = win32com.client.dynamic.Dispatch(
-            pythoncom.CoCreateInstanceEx("Excel.Application", None, pythoncom.CLSCTX_LOCAL_SERVER, None,
-                                         (pythoncom.IID_IDispatch,))[0]
-        )
-        self._app = app
-        self._pid = win32process.GetWindowThreadProcessId(self._call(lambda: app.Hwnd))[1]
-        self._bind_job()
-        self._set(app, "Visible", False)
-        self._set(app, "DisplayAlerts", False)
-        self._set(app, "EnableEvents", False)
-        self._ignored_before = bool(self._call(lambda: app.IgnoreRemoteRequests))
-        self._set(app, "IgnoreRemoteRequests", True)
-        self._book = self._call(lambda: app.Workbooks.Add())
+        self.start()
+        self._set(self._app, "EnableEvents", False)
+        self._book = self._call(lambda: self._app.Workbooks.Add())
         rows = self._refresh(_LIBRARY)
         self.library = frozenset(r[0] for r in rows if r[2] == "n") - {QUERY_NAME}
         self.culture = next((r[0] for r in rows if r[2] == "c"), "")
 
-    def _bind_job(self) -> None:
-        """End the hidden Excel, and the M processes it starts, when this process ends."""
-        try:
-            job = win32job.CreateJobObject(None, "")
-            win32job.SetInformationJobObject(
-                job, win32job.JobObjectExtendedLimitInformation,
-                _job_limits(job, win32job.JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE))
-            handle = win32api.OpenProcess(
-                win32con.PROCESS_SET_QUOTA | win32con.PROCESS_TERMINATE, False, self._pid)
-            try:
-                win32job.AssignProcessToJobObject(job, handle)
-            finally:
-                handle.Close()
-            self._job = job
-        except Exception:
-            self._job = None  # close() still ends the process by its id
-
     def close(self) -> None:
         """Quit the private Excel; end its process if it does not go by itself."""
-        app, self._app = self._app, None
-        book, self._book = self._book, None
         self._query = self._table = None
-        if app is not None and self._taken_over(app, book):
-            return
-        self._quietly(lambda: app.Quit())
-        app = book = None  # Excel stays while somebody holds a reference
-        self._end_process(grace=5.0)
-
-    def _taken_over(self, app, book) -> bool:
-        """Close our workbook. If another one is open in this instance somebody put it there:
-        hand the window over to them instead of quitting under their work."""
-        self._quietly(lambda: setattr(app, "IgnoreRemoteRequests", self._ignored_before))
+        book, self._book = self._book, None
         if book is not None:
             self._quietly(lambda: book.Close(False))
-        if not self._quietly(lambda: app.Workbooks.Count):
-            return False
-        if self._job is not None:
-            win32job.SetInformationJobObject(
-                self._job, win32job.JobObjectExtendedLimitInformation, _job_limits(self._job, 0))
-            self._job.Close()
-        self._job, self._pid = None, 0
-        for name in ("EnableEvents", "DisplayAlerts", "Visible", "UserControl"):
-            self._quietly(lambda name=name: setattr(app, name, True))
-        return True
-
-    def _quietly(self, step: Callable[[], Any]) -> Any:
-        try:
-            return self._call(step, wait=5)
-        except Exception:
-            return None  # the process may already be gone
-
-    def _end_process(self, grace: float = 0.0) -> None:
-        pid, self._pid = self._pid, 0
-        job, self._job = self._job, None
-        if pid:
-            try:
-                handle = win32api.OpenProcess(win32con.SYNCHRONIZE | win32con.PROCESS_TERMINATE, False, pid)
-            except Exception:
-                handle = None  # already gone
-            if handle is not None:
-                if win32event.WaitForSingleObject(handle, int(grace * 1000)) != win32con.WAIT_OBJECT_0:
-                    try:
-                        win32api.TerminateProcess(handle, 1)
-                    except Exception:
-                        pass
-                handle.Close()
-        if job is not None:
-            job.Close()  # takes any M process still running with it
-
-    # COM
-
-    @staticmethod
-    def _call(step: Callable[[], Any], wait: float = 60.0) -> Any:
-        """Run one COM step, waiting out the moments Excel answers "busy"."""
-        deadline = time.monotonic() + wait
-        while True:
-            try:
-                return step()
-            except pythoncom.com_error as exc:
-                if exc.hresult not in _BUSY or time.monotonic() > deadline:
-                    raise
-            except AttributeError:
-                # A dynamic COM object reports a refused name lookup this way
-                if time.monotonic() > deadline:
-                    raise
-            time.sleep(0.25)
-
-    def _set(self, target, name: str, value) -> None:
-        self._call(lambda: setattr(target, name, value))
+            del book
+        self.stop()
 
     def _refresh(self, formula: str) -> list[tuple]:
         """Give the query this M, refresh it, and return its rows. Raises on an engine failure."""
@@ -364,14 +248,8 @@ class PrivateEngine:
 
         def end() -> None:
             expired.set()
-            try:
-                handle = win32api.OpenProcess(win32con.PROCESS_TERMINATE, False, pid)
-                win32api.TerminateProcess(handle, 1)
-                handle.Close()
-            except Exception:
-                pass
+            self.kill()
 
-        pid = self._pid
         watchdog = threading.Timer(self.refresh_timeout, end)
         watchdog.daemon = True
         watchdog.start()

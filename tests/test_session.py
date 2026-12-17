@@ -35,16 +35,20 @@ class _DeadApp:
 
 
 class TestGetAppCaching:
-    def setup_method(self):
-        session_mod._cached_app = None
-
-    def teardown_method(self):
-        session_mod._cached_app = None
+    @pytest.fixture(autouse=True)
+    def one_visible_excel(self, monkeypatch):
+        """One Excel on screen (process 1) that only GetActiveObject can reach."""
+        monkeypatch.setattr(session_mod, "_cached_app", None)
+        monkeypatch.setattr(session_mod, "_cached_pid", None)
+        monkeypatch.setattr(session_mod, "_visible_pids", lambda: [1])
+        monkeypatch.setattr(session_mod, "_app_of_pid", lambda pid: None)
+        monkeypatch.setattr(session_mod, "_pid_of", lambda app: 1)
 
     def test_returns_cached_app_without_reattaching(self, monkeypatch):
         cached = MagicMock()
         cached.Name = "Excel"
         session_mod._cached_app = cached
+        session_mod._cached_pid = 1
 
         mock_get_active = MagicMock(side_effect=AssertionError("must not attach when cache is alive"))
         monkeypatch.setattr(session_mod.win32com.client, "GetActiveObject", mock_get_active)
@@ -56,6 +60,7 @@ class TestGetAppCaching:
 
     def test_stale_cache_is_dropped_and_reattached(self, monkeypatch):
         session_mod._cached_app = _DeadApp()
+        session_mod._cached_pid = 1
 
         fresh = MagicMock()
         fresh.Name = "Excel"
@@ -86,10 +91,7 @@ class TestGetAppCaching:
         mock_get_active_2.assert_not_called()
 
     def test_autolaunch_disabled_raises_when_not_attached(self, monkeypatch):
-        monkeypatch.setattr(
-            session_mod.win32com.client, "GetActiveObject",
-            MagicMock(side_effect=Exception("not running")),
-        )
+        monkeypatch.setattr(session_mod, "_visible_pids", lambda: [])
         monkeypatch.setenv("THEPEXCEL_MCP_AUTOLAUNCH", "0")
 
         with pytest.raises(ToolError, match="auto-launch is disabled"):

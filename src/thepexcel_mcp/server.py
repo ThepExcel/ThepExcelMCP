@@ -95,6 +95,7 @@ def excel_workbook(
     action: str,
     workbook: str | None = None,
     path: str | None = None,
+    instance: str | int | None = None,
 ) -> dict:
     """Manage Excel workbooks.
 
@@ -105,16 +106,26 @@ def excel_workbook(
         ``create``, ``save_as``.
     workbook : str, optional
         Workbook name (e.g. ``"Sales.xlsx"``). Uses active workbook when omitted
-        (not applicable to ``list``, ``open``, and ``create``).
+        (not applicable to ``list``, ``open``, and ``create``). In every tool a named
+        workbook is found in whichever running Excel holds it. When the same name is open
+        in two, use ``"Book1@<instance>"`` or the full path. With several Excels open and
+        no name given, the call is refused with the list of what is open.
     path : str, optional
         Full file path. Required for ``open`` and ``save_as``.
         Optional for ``create`` (if given, SaveAs is called immediately).
         Example: ``"C:/data/Sales.xlsx"``
+    instance : str | int, optional
+        ``open`` / ``create``: which Excel to use when several are open (number from
+        ``list``), or ``"private"`` to work in a hidden Excel that touches nothing the user
+        has open. Use private for jobs that need none of their open files; then name that
+        workbook in every later call. It ends when its last workbook is closed.
+        Macros are disabled there and screenshots may be blank.
 
     Actions
     -------
     list
-        Returns all open workbooks with an active-flag.
+        Returns all open workbooks with an active-flag (and their instance when several
+        Excels are open).
         Example: ``excel_workbook(action="list")``
     info
         Returns sheet names, table/query/name counts, and saved status.
@@ -122,10 +133,12 @@ def excel_workbook(
     open
         Opens a workbook from disk.
         Example: ``excel_workbook(action="open", path="C:/data/Sales.xlsx")``
+        Example: ``excel_workbook(action="open", path="C:/data/Sales.xlsx", instance="private")``
     save
         Saves the workbook (equivalent to Ctrl+S).
     close
         Closes without saving. Use with caution — data loss is possible.
+        ``instance="private"`` with no workbook ends the private Excel and all in it.
     create
         Creates a new blank workbook (Workbooks.Add()). If ``path`` is given,
         immediately SaveAs to that path. File format inferred from extension
@@ -137,7 +150,7 @@ def excel_workbook(
         inferred from the extension. Suppresses overwrite prompts automatically.
         Example: ``excel_workbook(action="save_as", path="C:/data/Copy.xlsx")``
     """
-    return workbook_action(action, workbook=workbook, path=path)
+    return workbook_action(action, workbook=workbook, path=path, instance=instance)
 
 
 @mcp.tool()

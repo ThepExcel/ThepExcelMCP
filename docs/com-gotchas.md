@@ -33,6 +33,17 @@ New durable facts land here, dateless and imperative — not in CLAUDE.md.
   `tests/protocol_smoke_v2.py` plus a manual client handshake
   (`docs/mcp-rc-2026-07-28-migration.md`).
 
+## Several Excel instances
+
+- An instance is reached through its window: `XLMAIN` → child `EXCEL7` → `AccessibleObjectFromWindow`
+  (`OBJID_NATIVEOM`) → `.Application`. No `EXCEL7` child = start screen or Protected View. Release the
+  pointer you were given, or Excel stays in memory after its user closes it.
+- `Workbooks.Open` asks for a missing password even with `DisplayAlerts = False`, and an empty or wrong
+  `Password` does not stop it. In a hidden instance that blocks for good: detect an encrypted file by its
+  header (`D0CF11E0…` instead of a zip) and keep a deadline that ends the process.
+- A fresh instance turns calls away ("Call was rejected by callee") for some seconds. The COM message
+  filter in session.py retries them; pywin32 has no wrapper for `IMessageFilter`.
+
 ## Data Model / cube
 
 - `excel_datamodel(add_table)` / `excel_powerquery(load_to_datamodel)` DEADLOCK the STA

@@ -17,16 +17,21 @@ ExcelSession methods still expose get_app / get_workbook / get_sheet as
 convenience helpers — but they now run INSIDE the worker (called from
 domain callables passed to run_com). The old per-call CoInitialize() is gone.
 
-ROT fallback
-------------
-win32com.GetActiveObject returns only the first registered Excel instance.
-When a requested workbook is not found there, _enum_rot_workbooks() scans
-the Running Object Table to find it in another instance.
+Which Excel
+-----------
+Several Excels can run at once, and ``GetActiveObject`` hands back whichever registered first. So
+instances are found through their windows (``_visible_pids`` / ``_app_of_pid``):
+  - a named workbook is looked up in every instance, and the action runs in the one that holds it;
+  - no name, one visible Excel: that one, as always;
+  - no name, several visible: refused, with the open workbooks listed (``_ambiguous``);
+  - a hidden Excel is never picked by default, because it is some program's working copy;
+  - ``instance="private"`` works in a hidden Excel of our own (private_excel.py).
+The same file name open twice is told apart as ``"Book1@<instance>"`` or by its full path.
 
 excel_guard context manager
 ----------------------------
 Sets app.DisplayAlerts = False inside save/close/delete operations (guards
-against modal dialogs on the worker thread) and restores True afterward.
+against modal dialogs on the worker thread) and restores the earlier value.
 Interactive=False is NOT set globally — that would lock the user out of
 their own Excel.
 
@@ -56,6 +61,7 @@ docs/superpowers/plans/2026-07-24-perf-round2-constant-factor.md.
 from __future__ import annotations
 
 import contextlib
+import ctypes
 import importlib
 import os
 import queue
@@ -69,7 +75,11 @@ from typing import Any, Callable
 import pythoncom
 import win32com
 import win32com.client
+import win32gui
+import win32process
 from fastmcp.exceptions import ToolError
+
+from .private_excel import PrivateExcel
 
 # Default per-call timeout in seconds; override via env var.
 _DEFAULT_TIMEOUT = int(os.environ.get("THEPEXCEL_MCP_COM_TIMEOUT", "120"))
@@ -90,6 +100,50 @@ _XL_CALCULATION_MANUAL = -4135
 # Cached Application handle. Accessed only from the single STA worker thread
 # (see _COMWorker._run), so no lock is needed despite being module-level.
 _cached_app: win32com.client.CDispatch | None = None
+_cached_pid: int | None = None
+
+# The hidden Excel behind instance="private". Worker thread only, like the cache.
+_private: PrivateExcel | None = None
+
+
+# ── Busy Excel: retry instead of failing ──────────────────────────────────────
+# A COM message filter: a call Excel turns away because it is still loading or finishing the last
+# step is tried again for a few seconds. A cell left in edit mode or an open dialog still ends in
+# the usual error after that. pywin32 does not wrap IMessageFilter, hence the hand-made vtable;
+# everything it points to must stay referenced, so it lives at module level.
+
+_RETRY_FOR_MS = 10_000
+_PTR, _DWORD = ctypes.c_void_p, ctypes.c_uint32
+
+
+def _retry_rejected(_this, _callee, ticks, _reason):
+    return 150 if ticks < _RETRY_FOR_MS else 0xFFFFFFFF  # retry after this many ms / give up
+
+
+def _query_interface(this, _iid, out):
+    out[0] = this
+    return 0
+
+
+_FILTER_METHODS = (
+    ctypes.WINFUNCTYPE(ctypes.c_long, _PTR, _PTR, ctypes.POINTER(_PTR))(_query_interface),
+    ctypes.WINFUNCTYPE(_DWORD, _PTR)(lambda _this: 1),  # AddRef
+    ctypes.WINFUNCTYPE(_DWORD, _PTR)(lambda _this: 1),  # Release
+    ctypes.WINFUNCTYPE(_DWORD, _PTR, _DWORD, _PTR, _DWORD, _PTR)(lambda *_: 0),  # incoming call: handle it
+    ctypes.WINFUNCTYPE(_DWORD, _PTR, _PTR, _DWORD, _DWORD)(_retry_rejected),
+    ctypes.WINFUNCTYPE(_DWORD, _PTR, _PTR, _DWORD, _DWORD)(lambda *_: 2),  # pending message: default
+)
+_FILTER_VTABLE = (_PTR * 6)(*(ctypes.cast(m, _PTR).value for m in _FILTER_METHODS))
+_FILTER_OBJECT = (_PTR * 1)(ctypes.addressof(_FILTER_VTABLE))
+
+
+def _install_retry_filter() -> None:
+    """For the calling STA thread. Without it calls still work, they just fail sooner."""
+    previous = _PTR()
+    result = ctypes.windll.ole32.CoRegisterMessageFilter(
+        _PTR(ctypes.addressof(_FILTER_OBJECT)), ctypes.byref(previous))
+    if result != 0:
+        print(f"[thepexcel-mcp] no busy-retry filter: 0x{result & 0xFFFFFFFF:08X}", file=sys.stderr)
 
 
 class _COMWorker:
@@ -116,6 +170,7 @@ class _COMWorker:
     def _run(self) -> None:
         """Main loop — runs entirely on the dedicated STA thread."""
         pythoncom.CoInitialize()
+        _install_retry_filter()
         try:
             while True:
                 item = self._queue.get()
@@ -165,15 +220,17 @@ _worker = _COMWorker()
 def excel_guard(app):
     """Context manager: suppress Excel modal dialogs during risky COM calls.
 
-    Sets DisplayAlerts=False and restores True on exit.
+    Sets DisplayAlerts=False and restores the earlier value on exit (a private hidden
+    instance keeps alerts off: nobody could answer one).
     Use around save / close / delete operations only — not globally.
     (Interactive=False is intentionally NOT set here; that locks the user out.)
     """
+    before = app.DisplayAlerts is not False
     app.DisplayAlerts = False
     try:
         yield
     finally:
-        app.DisplayAlerts = True
+        app.DisplayAlerts = before
 
 
 @contextlib.contextmanager
@@ -377,6 +434,104 @@ def _enum_rot_workbooks(name: str):
     return None
 
 
+# ── Finding the running instances ─────────────────────────────────────────────
+
+def _excel_windows() -> dict[int, list[int]]:
+    """{process id: its XLMAIN windows} for every running Excel."""
+    found: dict[int, list[int]] = {}
+
+    def note(hwnd, _):
+        if win32gui.GetClassName(hwnd) == "XLMAIN":
+            found.setdefault(win32process.GetWindowThreadProcessId(hwnd)[1], []).append(hwnd)
+
+    win32gui.EnumWindows(note, None)
+    return found
+
+
+def _visible_pids() -> list[int]:
+    """Instances somebody can see. Ours is hidden and never in this list."""
+    own = _private.pid if _private is not None else 0
+    return sorted(pid for pid, windows in _excel_windows().items()
+                  if pid != own and any(win32gui.IsWindowVisible(w) for w in windows))
+
+
+def _hidden_pids() -> list[int]:
+    shown = set(_visible_pids()) | ({_private.pid} if _private is not None else set())
+    return sorted(set(_excel_windows()) - shown)
+
+
+def _app_of_pid(pid: int):
+    """The Application of one instance, through its workbook window; None when it has none
+    (start screen) or does not answer."""
+    for window in _excel_windows().get(pid, []):
+        panes: list[int] = []
+
+        def note(child, _, panes=panes):
+            if win32gui.GetClassName(child) == "EXCEL7":
+                panes.append(child)
+
+        try:
+            win32gui.EnumChildWindows(window, note, None)
+        except Exception:
+            continue
+        for pane in panes:
+            try:
+                return _native_object(pane).Application
+            except Exception:
+                continue
+    return None
+
+
+def _native_object(hwnd: int):
+    """The Excel Window object behind a workbook pane (OBJID_NATIVEOM)."""
+    iid = (ctypes.c_ubyte * 16).from_buffer_copy(bytes(pythoncom.IID_IDispatch))
+    pointer = ctypes.c_void_p()
+    ctypes.oledll.oleacc.AccessibleObjectFromWindow(
+        ctypes.c_void_p(hwnd), ctypes.c_uint32(0xFFFFFFF0), ctypes.byref(iid), ctypes.byref(pointer))
+    try:
+        return win32com.client.dynamic.Dispatch(
+            pythoncom.ObjectFromAddress(pointer.value, pythoncom.IID_IDispatch))
+    finally:
+        # ObjectFromAddress took a reference of its own. Give this one back, or Excel would
+        # stay in memory after its user closes it.
+        table = ctypes.cast(pointer, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p)))[0]
+        ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(table[2])(pointer)
+
+
+def _pid_of(app) -> int | None:
+    try:
+        return win32process.GetWindowThreadProcessId(int(app.Hwnd))[1]
+    except Exception:
+        return None
+
+
+def _books(app) -> list:
+    try:
+        return [app.Workbooks(i + 1) for i in range(app.Workbooks.Count)]
+    except Exception:
+        return []  # busy (a cell in edit mode, a dialog) or closing
+
+
+def _find_book(app, name: str):
+    """The workbook *name* (file name or full path) in this instance, or None."""
+    if any(mark in name for mark in "\\/"):
+        wanted = os.path.normcase(os.path.normpath(name))
+        return next((b for b in _books(app) if os.path.normcase(str(b.FullName)) == wanted), None)
+    try:
+        return app.Workbooks(name)
+    except Exception:
+        return None
+
+
+def _ambiguous(why: str) -> ToolError:
+    lines = []
+    for pid in _visible_pids():
+        app = _app_of_pid(pid)
+        names = [f"{b.Name}@{pid}" for b in _books(app)] if app is not None else []
+        lines.append(f"instance {pid}: {', '.join(names) or '(no workbook, or busy)'}")
+    return ToolError(f"{why} Open now: {'; '.join(lines)}.")
+
+
 class ExcelSession:
     """Thin wrapper — resolves Excel COM objects via the STA worker thread.
 
@@ -418,57 +573,42 @@ class ExcelSession:
         running fine* — which otherwise looks like "Excel is not running". On
         that error we clear the cache and retry once.
 
+        With several Excels on screen there is no "the" Excel: raises a ToolError that
+        lists them instead of picking one.
+
         Caches the resolved Application handle across calls (module-level,
         worker-thread-only — safe without a lock since only the single STA
-        worker thread ever calls this). Each call does a cheap liveness probe
-        (``app.Name``) against the cache first; any exception drops the stale
-        cache and falls through to the normal attach/self-heal/auto-launch path.
+        worker thread ever calls this). The cache serves only while its process is
+        still the one visible Excel and answers a cheap probe (``app.Name``).
 
         Must be called from within the COM worker thread (i.e. inside a
         callable passed to run_com).
         """
-        global _cached_app
+        global _cached_app, _cached_pid
 
-        if _cached_app is not None:
+        pids = _visible_pids()
+        if len(pids) > 1:
+            raise _ambiguous(
+                f"{len(pids)} Excel instances are open, so name the workbook to work in "
+                "(for open / create pass instance=<number>, or instance=\"private\").")
+        pid = pids[0] if pids else None
+
+        if _cached_app is not None and _cached_pid == pid:
             try:
                 _ = _cached_app.Name  # cheap liveness probe
                 return _cached_app
             except Exception:
-                _cached_app = None  # stale handle (Excel closed/crashed) — re-resolve
-
-        def _attach() -> win32com.client.CDispatch:
-            return win32com.client.GetActiveObject("Excel.Application")
-
-        def _launch() -> win32com.client.CDispatch:
-            app = win32com.client.Dispatch("Excel.Application")
-            app.Visible = True
-            # A freshly-launched Excel has no workbook; add a blank one so
-            # get_workbook()/ActiveWorkbook is immediately usable.
-            try:
-                if app.Workbooks.Count == 0:
-                    app.Workbooks.Add()
-            except Exception:
-                pass
-            return app
+                pass  # stale handle (Excel closed/crashed) — re-resolve
+        _cached_app = _cached_pid = None
 
         app: win32com.client.CDispatch | None = None
-
-        # 1) Attach to a running instance. A corrupt gen_py cache can make this
-        #    throw AttributeError even when Excel IS running → clear + retry so
-        #    we reattach to the user's Excel instead of spawning a duplicate.
-        try:
-            app = _attach()
-        except AttributeError:
-            _clear_gen_py_cache()
-            try:
-                app = _attach()
-            except Exception:
-                app = None  # genuinely not running → fall through to auto-launch
-        except Exception:
-            app = None  # not running / ROT miss → fall through to auto-launch
-
-        if app is None:
-            # 2) Auto-launch (default on).
+        if pid is not None:
+            app = _app_of_pid(pid) or self._attach_registered(pid)
+            if app is None:
+                raise ToolError(
+                    "Excel is open but has no workbook this tool can reach (its start screen, or a "
+                    "file in Protected View). Open a workbook or click Enable Editing, then retry.")
+        else:
             autolaunch = os.environ.get("THEPEXCEL_MCP_AUTOLAUNCH", "1").strip().lower()
             if autolaunch in ("0", "false", "no", "off"):
                 raise ToolError(
@@ -478,41 +618,166 @@ class ExcelSession:
                     "tool can open Excel for you."
                 )
             try:
-                app = _launch()
+                app = self._launch()
             except AttributeError:
                 _clear_gen_py_cache()
-                app = _launch()
+                app = self._launch()
+            pid = _pid_of(app)
 
         app = _maybe_earlybind(app)
-        _cached_app = app
+        _cached_app, _cached_pid = app, pid
         return app
+
+    @staticmethod
+    def _attach_registered(pid: int):
+        """The registered Excel, if it is the instance we mean (it may be a hidden one)."""
+        try:
+            app = win32com.client.GetActiveObject("Excel.Application")
+        except AttributeError:
+            # A corrupt gen_py cache fails like this even when Excel is running
+            _clear_gen_py_cache()
+            try:
+                app = win32com.client.GetActiveObject("Excel.Application")
+            except Exception:
+                return None
+        except Exception:
+            return None
+        return app if _pid_of(app) == pid else None
+
+    @staticmethod
+    def _launch():
+        app = win32com.client.Dispatch("Excel.Application")
+        app.Visible = True
+        # A freshly-launched Excel has no workbook; add a blank one so
+        # get_workbook()/ActiveWorkbook is immediately usable.
+        try:
+            if app.Workbooks.Count == 0:
+                app.Workbooks.Add()
+        except Exception:
+            pass
+        return app
+
+    def app_for(self, instance: str | int | None = None) -> win32com.client.CDispatch:
+        """The Excel to open or create a workbook in: the only visible one, the visible one
+        numbered *instance*, or ``"private"`` — our hidden one, started when needed."""
+        if instance is None or instance == "":
+            return self.get_app()
+        if str(instance).lower() == "private":
+            return self._private_app()
+        app = None
+        if str(instance).isdigit() and int(instance) in _visible_pids():
+            app = _app_of_pid(int(instance)) or self._attach_registered(int(instance))
+        if app is None:
+            raise _ambiguous(f"No open Excel instance '{instance}' (use its number, or \"private\").")
+        return app
+
+    @staticmethod
+    def _private_app():
+        global _private
+        if _private is not None:
+            try:
+                _ = _private.app.Name
+                return _private.app
+            except Exception:
+                _private.stop(discard=True)
+                _private = None
+        fresh = PrivateExcel()
+        try:
+            fresh.start()
+            fresh.app.AutomationSecurity = 3  # msoAutomationSecurityForceDisable: nobody sees a prompt
+        except Exception:
+            fresh.stop(discard=True)
+            raise
+        _private = fresh
+        return fresh.app
+
+    @staticmethod
+    def is_private(app) -> bool:
+        return _private is not None and _pid_of(app) == _private.pid
+
+    @staticmethod
+    def close_private(only_if_empty: bool = False) -> bool:
+        """End our hidden Excel, unsaved work included. True when one was ended."""
+        global _private
+        if _private is None or (only_if_empty and _books(_private.app)):
+            return False
+        ending, _private = _private, None
+        ending.stop(discard=True)
+        return True
+
+    @staticmethod
+    @contextlib.contextmanager
+    def private_deadline(seconds: float):
+        """End our hidden Excel if the step inside takes longer: a prompt nobody can see would
+        otherwise hold the worker thread for good. The step then fails with a COM error."""
+        timer = threading.Timer(seconds, _private.kill)
+        timer.daemon = True
+        timer.start()
+        try:
+            yield
+        finally:
+            timer.cancel()
+
+    @staticmethod
+    def instances() -> list[tuple[int, object, bool]]:
+        """(number, Application, private) of every visible instance, then our hidden one."""
+        found = [(pid, _app_of_pid(pid), False) for pid in _visible_pids()]
+        if _private is not None:
+            found.append((_private.pid, _private.app, True))
+        return [f for f in found if f[1] is not None]
 
     def get_workbook(self, workbook: str | None = None) -> win32com.client.CDispatch:
         """Return a Workbook COM object.
 
         Args:
-            workbook: Workbook name (e.g. "Sales.xlsx"). Pass None for active workbook.
+            workbook: File name ("Sales.xlsx"), full path, or "name@instance" when the same
+                name is open in two Excels. Found in whichever instance holds it.
+                None = active workbook of the only visible Excel.
 
         Must be called from within the COM worker thread.
         """
-        app = self.get_app()
         if workbook:
-            try:
-                return app.Workbooks(workbook)
-            except Exception:
-                # ROT fallback: check other Excel instances
-                wb = _enum_rot_workbooks(workbook)
-                if wb is not None:
-                    return wb
-                available = [app.Workbooks(i + 1).Name for i in range(app.Workbooks.Count)]
-                raise ToolError(
-                    f"Workbook '{workbook}' not found. "
-                    f"Open workbooks: {available or ['(none)']}"
-                )
-        wb = app.ActiveWorkbook
+            return self._named_workbook(workbook)
+        if not _visible_pids() and _private is not None and _books(_private.app):
+            return _private.app.ActiveWorkbook or _books(_private.app)[0]
+        wb = self.get_app().ActiveWorkbook
         if wb is None:
             raise ToolError("No active workbook — open an Excel file first.")
         return wb
+
+    def _named_workbook(self, workbook: str) -> win32com.client.CDispatch:
+        def search(instances) -> list[tuple[int, object]]:
+            hits = []
+            for pid, app, _own in instances:
+                book = _find_book(app, name)
+                if book is not None:
+                    hits.append((pid, book))
+            return hits
+
+        name = workbook
+        instances = self.instances()
+        hits = search(instances)
+        if not hits and "@" in workbook:
+            name, _, number = workbook.rpartition("@")
+            instances = [i for i in instances if str(i[0]) == number]
+            hits = search(instances)
+        if not hits:
+            # The last places to look: the Running Object Table, then other programs' hidden Excels
+            book = _enum_rot_workbooks(name) if name == workbook else None
+            if book is not None:
+                return book
+            hits = search([(pid, app, False) for pid in _hidden_pids()
+                           if (name == workbook or str(pid) == number) and (app := _app_of_pid(pid)) is not None])
+        if len(hits) > 1:
+            raise ToolError(
+                f"'{workbook}' is open in {len(hits)} Excel instances. Say which one: "
+                + ", ".join(f"{book.Name}@{pid}" for pid, book in hits) + ".")
+        if hits:
+            return hits[0][1]
+        if not self.instances():
+            self.get_app()  # nothing is running: the usual launch, or its error
+        available = [b.Name for _, app, _own in self.instances() for b in _books(app)]
+        raise ToolError(f"Workbook '{workbook}' not found. Open workbooks: {available or ['(none)']}")
 
     def get_sheet(
         self, name: str | None, workbook: str | None = None

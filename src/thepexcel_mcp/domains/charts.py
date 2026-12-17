@@ -465,8 +465,7 @@ def _set_source(name: str, workbook: str | None, source: str) -> dict:
     except Exception:
         # Try as workbook-level range
         try:
-            app = _session.get_app()
-            rng = app.Range(source)
+            rng = wb.Application.Range(source)
         except Exception as e:
             raise _session.wrap(e, f"Cannot resolve source range '{source}'")
     try:

@@ -378,7 +378,7 @@ class TestWorkbookCreate:
         mock_app.Workbooks.Add.return_value = mock_wb
 
         mock_session = make_mock_session()
-        mock_session.get_app.return_value = mock_app
+        mock_session.app_for.return_value = mock_app
 
         with patch("thepexcel_mcp.domains.workbook._session", mock_session):
             with patch("thepexcel_mcp.domains.workbook.excel_guard") as eg:
@@ -402,7 +402,7 @@ class TestWorkbookCreate:
         mock_app.Workbooks.Add.return_value = mock_wb
 
         mock_session = make_mock_session()
-        mock_session.get_app.return_value = mock_app
+        mock_session.app_for.return_value = mock_app
 
         with patch("thepexcel_mcp.domains.workbook._session", mock_session):
             with patch("thepexcel_mcp.domains.workbook.excel_guard") as eg:
@@ -560,7 +560,7 @@ class TestMissingFolder:
         mock_app = MagicMock()
         mock_app.Workbooks.Add.return_value = mock_wb
         mock_session = make_mock_session()
-        mock_session.get_app.return_value = mock_app
+        mock_session.app_for.return_value = mock_app
 
         _run_workbook("create", mock_session, path=target.as_posix())
 
@@ -588,7 +588,7 @@ class TestMissingFolder:
         mock_app = MagicMock()
         mock_app.Workbooks.Add.return_value = mock_wb
         mock_session = make_mock_session()
-        mock_session.get_app.return_value = mock_app
+        mock_session.app_for.return_value = mock_app
         mock_session.wrap.side_effect = lambda e, msg: ToolError(f"{msg}: {e}")
 
         with pytest.raises(ToolError, match="cannot access"):
