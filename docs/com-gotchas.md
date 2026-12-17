@@ -60,6 +60,14 @@ New durable facts land here, dateless and imperative — not in CLAUDE.md.
   string-searching `' meta '`: a Text value can itself contain `' meta '`.
 - Parameter value guard is `value is None`, not `if not value` — `0`, `''`, `False` are
   valid parameter values.
+- A query that ends in a step's name (`let … Out = … in Out`) fails with "A cyclic reference was
+  encountered during evaluation" when its steps hold functions that call each other. End it with
+  the expression itself (`in #table(…)`). A function that calls itself needs `@name`.
+- A cell holds 32,767 characters; `pq_evaluate.py` splits longer answers over rows.
+- An endless M loop blocks `QueryTable.Refresh` for good. Only ending the Excel process frees the
+  thread, so each refresh has a watchdog and the batch is halved to find the culprit.
+- `Application.IgnoreRemoteRequests = True` keeps files opened from Explorer out of a hidden instance,
+  but Excel saves it as a user setting on `Quit`: put the old value back first.
 
 ## Ranges / reads / writes
 

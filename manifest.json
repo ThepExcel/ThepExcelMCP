@@ -48,7 +48,7 @@
     },
     {
       "name": "excel_powerquery",
-      "description": "Manage Power Query (M code) queries: CRUD, refresh, load to table/model, analyze, and parameter ops."
+      "description": "Manage Power Query (M code) queries: CRUD, refresh, load to table/model, analyze, parameter ops, and evaluate (run M, get the value or the engine's error)."
     },
     {
       "name": "excel_table",

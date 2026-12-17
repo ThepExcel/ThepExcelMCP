@@ -31,7 +31,7 @@ each tool's docstring (server.py); API landmines in `docs/com-gotchas.md`.
 | `excel_workbook` | workbook.py | list, info, open, save, close, create, save_as |
 | `excel_sheet` | sheets.py | list, add, rename, delete |
 | `excel_range` | ranges.py | read (paginated, spill metadata), read_spill, write, write_formula (Formula2), write_py (experimental `=PY()`), clear |
-| `excel_powerquery` | powerquery.py + analysis/pq_analyzer.py | list, get, create, update, delete, refresh, refresh_all, load_to_table, load_to_datamodel, analyze, analyze_raw, create/get/set/list_parameters |
+| `excel_powerquery` | powerquery.py + analysis/pq_analyzer.py + pq_evaluate.py (`evaluate`) | list, get, create, update, delete, refresh, refresh_all, load_to_table, load_to_datamodel, analyze, analyze_raw, create/get/set/list_parameters, evaluate (M in, value or engine error out) |
 | `excel_table` | tables.py | list, create, read, append_rows, add_column, sort, filter, set_style, toggle_totals, rename, delete |
 | `excel_pivot` | pivots.py | list, create (range/table/datamodel), add_field, remove_field, move_field, set_layout, refresh, delete, read |
 | `excel_datamodel` | datamodel.py | info, list_tables, add_table, list/add/delete_relationship, list/add/update/delete_measure, refresh, cube_value, cube_member, cube_formula, add_calculated_column/table (COM-impossible → guard ToolError) |
@@ -55,6 +55,12 @@ each tool's docstring (server.py); API landmines in `docs/com-gotchas.md`.
 | `excel_diff` | diff.py | ranges, sheets (pure read) |
 | `excel_snapshot` | snapshot.py | snapshot, list, restore, delete (SaveCopyAs; restore opens a NEW workbook — non-destructive by design) |
 
+### `evaluate` is the one action outside `ExcelSession`
+
+`pq_evaluate.py` starts a private hidden Excel with `CoCreateInstanceEx`, on a thread of its own, and
+closes it. Never route it through `_session`: the point is that an open workbook is not touched. Other
+tools may import `PrivateEngine` to keep one engine for many batches.
+
 ### load_to_table pattern (do NOT simplify)
 
 `powerquery.py::_load_to_table` uses a specific Connections.Add2 + Mashup-OLEDB sequence:
@@ -73,6 +79,7 @@ uv run pytest -q                                                 # unit tests (n
 uv run ruff check src scripts --select E9,F                     # static checks
 THEPEXCEL_MCP_AUTOLAUNCH=1 uv run python tests/smoke_com.py     # full live COM smoke
 THEPEXCEL_MCP_AUTOLAUNCH=1 uv run python tests/smoke_com.py --sections 1,2,3,4  # partial (sections 1-28)
+uv run python tests/live_evaluate.py                            # live proof of `evaluate` (own hidden Excel; --beside-visible shows windows)
 THEPEXCEL_MCP_AUTOLAUNCH=1 uv run python tests/bench_com.py     # live perf bench (stderr; not pytest-collected)
 uv run --isolated --with mcp==2.0.0 python tests/protocol_smoke_v2.py  # real stdio handshake
 uv run thepexcel-mcp                                            # run stdio server

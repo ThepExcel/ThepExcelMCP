@@ -75,7 +75,7 @@ a complete solution from a blank workbook, on live data, with Excel doing the co
 |---|---|---|
 | Read/write cells & formulas | ✅ | ✅ |
 | **Evaluate formulas / dynamic arrays** (`XLOOKUP`, `FILTER`, spill) | ❌ stale cached values | ✅ live calc engine, spill read-back |
-| **Power Query** — create/edit M code, refresh against sources | ❌ | ✅ full CRUD + refresh + parameters |
+| **Power Query** — create/edit M code, refresh against sources | ❌ | ✅ full CRUD + refresh + parameters, and run any M expression to get its value or error |
 | **PivotTables** with real aggregation | ❌ (often destroyed on save) | ✅ create, field ops, layout, read |
 | **Data Model / Power Pivot** — relationships, DAX measures | ❌ | ✅ + CUBEVALUE/CUBEMEMBER helpers |
 | **Charts** incl. true PivotCharts | ⚠️ limited, fragile | ✅ create/configure + PNG export |
@@ -105,7 +105,7 @@ example-rich docstrings that serve as the LLM-facing API.
 | Area | Tools | What the agent can do |
 |---|---|---|
 | **Workbooks, sheets & data I/O** | `excel_workbook` · `excel_sheet` · `excel_range` · `excel_table` | Open/create/save workbooks, manage sheets, read/write ranges (paginated, spill-aware, typed or faster raw `Value2` reads, `Formula2` dynamic arrays, experimental `=PY()`), full Excel Table (ListObject) lifecycle including bulk append, sort, filter, styles, totals, and structured references |
-| **Power Query & Data Model** | `excel_powerquery` · `excel_datamodel` · `excel_name` | Create/edit/refresh M queries with a built-in M static analyzer, query parameters, load to Table or Data Model; model tables, relationships, DAX measures; CUBE formula helpers; named ranges & LAMBDA functions |
+| **Power Query & Data Model** | `excel_powerquery` · `excel_datamodel` · `excel_name` | Create/edit/refresh M queries with a built-in M static analyzer, query parameters, load to Table or Data Model; evaluate M in a private hidden Excel and get the value or the engine's error; model tables, relationships, DAX measures; CUBE formula helpers; named ranges & LAMBDA functions |
 | **PivotTables** | `excel_pivot` · `excel_slicer` | Create pivots from a range, Table, or the Data Model; add/move/remove fields with real aggregations; layouts & subtotals; slicers and date timelines |
 | **Charts & visual verification** | `excel_chart` · `excel_screenshot` · `excel_shape` · `excel_sparkline` | Create/configure charts (incl. true PivotCharts), export chart PNGs; capture any range/sheet/chart as PNG so the agent can *see* its work; images, text boxes, AutoShapes; in-cell sparklines |
 | **Formatting, layout & print** | `excel_format` · `excel_conditional_format` · `excel_validation` · `excel_view` · `excel_outline` · `excel_page_setup` · `excel_comment` · `excel_hyperlink` | Fonts/fills/borders/number formats/alignment, data bars & color scales & icon sets, dropdown validation, freeze panes/zoom/gridlines, row-column grouping, print setup + **PDF export**, notes & threaded comments, hyperlinks |
@@ -120,7 +120,7 @@ example-rich docstrings that serve as the LLM-facing API.
 | `excel_sheet` | `list`, `add`, `rename`, `delete` |
 | `excel_range` | `read` (paginated, spill metadata, `value_mode=typed\|raw`), `read_spill`, `write`, `write_formula` (Formula2 / dynamic arrays), `write_py` (`=PY()`, experimental), `clear` |
 | `excel_table` | `list`, `create`, `read` (paginated, `value_mode=typed\|raw`), `append_rows` (single-resize fast path with safe insertion fallback), `add_column` (with formula), `sort`, `filter`, `set_style`, `toggle_totals`, `rename`, `delete` |
-| `excel_powerquery` | `list`, `get`, `create`, `update`, `delete`, `refresh`, `refresh_all`, `load_to_table`, `load_to_datamodel`, `analyze`, `analyze_raw`, `create_parameter`, `get_parameter`, `set_parameter`, `list_parameters` |
+| `excel_powerquery` | `list`, `get`, `create`, `update`, `delete`, `refresh`, `refresh_all`, `load_to_table`, `load_to_datamodel`, `analyze`, `analyze_raw`, `create_parameter`, `get_parameter`, `set_parameter`, `list_parameters`, `evaluate` |
 | `excel_pivot` | `list`, `create` (range/table/datamodel source), `add_field` (aggregation + number format), `remove_field`, `move_field`, `set_layout`, `refresh`, `delete`, `read` (paginated, `value_mode=typed\|raw`) |
 | `excel_datamodel` | `info`, `list_tables`, `add_table`, `list_relationships`, `add_relationship`, `delete_relationship`, `list_measures`, `add_measure` (DAX), `update_measure`, `delete_measure`, `refresh`, `cube_value`, `cube_member`, `cube_formula` |
 | `excel_name` | `list`, `get`, `set`, `delete` (named ranges, constants, LAMBDA — with `is_lambda` flag) |
@@ -344,6 +344,11 @@ Letting an AI agent drive your real Excel deserves guardrails. They are built in
   cloud result.
 - **VBA `run`** returns scalars (Long/String/Double) from Functions; Subs return None; arrays and
   objects are not supported.
+
+- **`excel_powerquery(evaluate)` runs self-contained M only.** It starts a hidden Excel of its own (about
+  7 s per call; send a batch in `formulas`) and never touches your open workbooks. Functions that read a file,
+  a site, a database or the current workbook are answered `Refused`. Culture-dependent functions use your
+  Windows regional format, reported back as `culture`.
 
 ## Troubleshooting
 

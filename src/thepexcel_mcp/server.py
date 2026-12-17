@@ -294,6 +294,8 @@ def excel_powerquery(
     value=None,
     param_type: str | None = None,
     required: bool = True,
+    formulas: list[str] | None = None,
+    max_items: int = 100,
 ) -> dict:
     """Manage Power Query (M code) queries in Excel.
 
@@ -303,13 +305,14 @@ def excel_powerquery(
         One of: ``list``, ``get``, ``create``, ``update``, ``delete``,
         ``refresh``, ``refresh_all``, ``load_to_table``, ``load_to_datamodel``,
         ``analyze``, ``analyze_raw``, ``create_parameter``, ``get_parameter``,
-        ``set_parameter``, ``list_parameters``.
+        ``set_parameter``, ``list_parameters``, ``evaluate``.
     name : str, optional
         Query name. Required for most actions.
     workbook : str, optional
         Workbook name. Uses active workbook when omitted.
     formula : str, optional
-        Complete M code (``let … in …`` expression) for ``create`` / ``update``.
+        Complete M code (``let … in …`` expression) for ``create`` / ``update``,
+        or the one expression to ``evaluate``.
     description : str, optional
         Human-readable description for ``create`` / ``update``.
     new_name : str, optional
@@ -326,6 +329,10 @@ def excel_powerquery(
         from the Python type of ``value`` (int/float → Number, str → Text).
     required : bool, optional
         Sets ``IsParameterQueryRequired`` in the meta record. Defaults ``True``.
+    formulas : list[str], optional
+        Batch form of ``evaluate``: up to 1000 M texts, answered in order.
+    max_items : int, optional
+        ``evaluate``: list items / table rows returned per value (default 100, max 1000).
 
     Actions
     -------
@@ -386,6 +393,18 @@ def excel_powerquery(
         Lists all parameter queries in the workbook (``IsParameterQuery=true``).
         Returns ``[{name, value, type}]``.
         Example: ``excel_powerquery(action="list_parameters")``
+    evaluate
+        Runs M and returns the value, or the engine's own error, without touching any open
+        workbook: a private hidden Excel is started and closed by the call (about 7 s, then
+        milliseconds per expression). Use it to prove an M answer before stating it.
+        Each result is ``{ok: true, type, value, m}`` (``value`` as JSON, ``m`` as an M literal;
+        tables add ``columns``; ``truncated`` when cut at ``max_items``) or
+        ``{ok: false, error: {reason, message, detail}}``. An M error is a result, not a tool
+        failure. Only self-contained M: a function that reads a file, site, database or the
+        workbook (``Web.Contents``, ``Excel.CurrentWorkbook`` …) is answered ``Refused``.
+        ``culture`` in the reply is the one culture-dependent functions used.
+        Example: ``excel_powerquery(action="evaluate", formula="List.Sum({1, 2})")``
+        Example: ``excel_powerquery(action="evaluate", formulas=["Text.Upper(\"a\")", "1/0"])``
     """
     return powerquery_action(
         action,
@@ -399,6 +418,8 @@ def excel_powerquery(
         value=value,
         param_type=param_type,
         required=required,
+        formulas=formulas,
+        max_items=max_items,
     )
 
 

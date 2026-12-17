@@ -13,6 +13,7 @@ from fastmcp.exceptions import ToolError
 
 from ..analysis.pq_analyzer import analyze_mcode
 from ..session import ExcelSession, bulk_guard
+from . import pq_evaluate
 
 _session = ExcelSession()
 
@@ -166,6 +167,9 @@ def powerquery_action(
     value=None,
     param_type: str | None = None,
     required: bool = True,
+    # evaluate
+    formulas: list[str] | None = None,
+    max_items: int = 100,
 ) -> dict:
     """Dispatch a Power Query action.
 
@@ -213,12 +217,21 @@ def powerquery_action(
     list_parameters
         List all parameter queries in the workbook (those with IsParameterQuery=true
         in their formula). Returns [{name, value, type}].
+    evaluate
+        Run M in a private hidden Excel and return each value or engine error.
+        Requires ``formula`` (one) or ``formulas`` (a batch). Never touches an open
+        workbook; see pq_evaluate.py.
     """
     # Validate args (pure Python) before entering the COM worker
     # analyze_raw is pure Python (no COM) — skip run_com
     if action == "analyze_raw":
         _require(raw_formula, "raw_formula", action)
         return _analyze_raw(raw_formula, name or "unnamed")
+    # evaluate owns a private Excel — it must not enter the shared session worker either
+    if action == "evaluate":
+        if formula and formulas:
+            raise ToolError("action='evaluate' takes 'formula' or 'formulas', not both.")
+        return pq_evaluate.evaluate(formulas or ([formula] if formula else []), max_items)
     if action == "list":
         return _session.run_com(_list, workbook)
     if action == "get":
@@ -266,7 +279,7 @@ def powerquery_action(
     raise ToolError(
         f"Unknown action '{action}'. Valid: list, get, create, update, delete, "
         "refresh, refresh_all, load_to_table, load_to_datamodel, analyze, analyze_raw, "
-        "create_parameter, get_parameter, set_parameter, list_parameters."
+        "create_parameter, get_parameter, set_parameter, list_parameters, evaluate."
     )
 
 
