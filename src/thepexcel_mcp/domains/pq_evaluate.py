@@ -38,7 +38,7 @@ _CELL_CHARS = 30000  # an Excel cell holds 32,767 characters; longer answers spa
 #: Library functions that read something outside the workbook, by the part before the first dot.
 _EXTERNAL_FAMILIES = (
     "Access|ActiveDirectory|AdobeAnalytics|AdoDotNet|AnalysisServices|AzureDataExplorer|AzureStorage|Cdm|CommonDataService|"
-    "Cube|Databricks|DataLake|Dataverse|DB2|DeltaLake|Dremio|Embedded|Essbase|Exchange|Fabric|Facebook|File|Folder|"
+    "Databricks|DataLake|Dataverse|DB2|DeltaLake|Dremio|Embedded|Essbase|Exchange|Fabric|Facebook|File|Folder|"
     "GoogleAnalytics|GoogleBigQuery|Graph|Hadoop|HdInsight|Hdfs|Hive|Html|Impala|Informix|Kusto|Lakehouse|MicrosoftGraph\\w*|MQ|"
     "MySQL|OData|Odbc|Office|OleDb|OneLake|Oracle|Parquet|Pdf|PostgreSQL|Power[A-Z]\\w*|Python|R|RData|Resource|Salesforce|SapBusiness\\w*|"
     "SapHana|SharePoint|Snowflake|Soda|Spark|Sql|SqlExpression|Sybase|Teradata|Warehouse|Web|WebAction"
@@ -50,7 +50,7 @@ _EXTERNAL = re.compile(
 #: Same families, but these work only on values the expression already holds.
 _PURE = frozenset({
     "Html.Table", "Pdf.Tables", "SqlExpression.SchemaFrom", "SqlExpression.ToExpression",
-    "Cube.Transform", "RData.FromBinary", "Parquet.Document",
+    "RData.FromBinary", "Parquet.Document",
     "Access.Type", "R.Type",
 })
 
@@ -282,7 +282,9 @@ class PrivateEngine(PrivateExcel):
         texts = [normalize(e) for e in expressions]
         answers: list[dict | None] = []
         for text in texts:
-            outside = external_functions(text)
+            # A connector this Excel does not have cannot reach anything: the engine's own
+            # "doesn't exist" is the honest answer.
+            outside = [n for n in external_functions(text) if n in self.library]
             answers.append(_refusal(outside) if outside else None)
         todo = [i for i, a in enumerate(answers) if a is None]
         for start in range(0, len(todo), BATCH_SIZE):

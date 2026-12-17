@@ -43,7 +43,7 @@ class TestOutsideSources:
         assert pe.external_functions(m)
 
     @pytest.mark.parametrize("m", [
-        "List.Sum({1})", "// Web.Contents\n1", "/* Sql.Database */ 1", 'Html.Table("<p>", {})', "Table.Profile(t)",
+        "List.Sum({1})", "// Web.Contents\n1", "/* Sql.Database */ 1", 'Html.Table("<p>", {})', "Table.Profile(t)", "Cube.Dimensions(1)",
         "Excel.Workbook(b)", "My.Web.Contents", "[Web = 1][Web]",
     ])
     def test_not_named(self, m):
@@ -102,6 +102,7 @@ class FakeEngine(pe.PrivateEngine):
 
     def __init__(self, poison: str) -> None:
         super().__init__()
+        self.library = frozenset({"Sql.Database"})
         self.poison, self.restarts = poison, 0
 
     def _refresh(self, formula):
@@ -128,6 +129,12 @@ class TestBatching:
         assert out[2]["error"]["reason"] == "Engine"
         assert out[4]["error"]["reason"] == "Refused"
         assert engine.restarts > 0
+
+
+    def test_a_connector_this_excel_lacks_gets_the_engines_answer(self):
+        out = FakeEngine("boom()").evaluate(['Cdm.Contents(null)', 'Sql.Database("a", "b")'])
+        assert out[0]["ok"] is True  # it reached the (fake) engine
+        assert out[1]["error"]["reason"] == "Refused"
 
 
 class TestAction:
